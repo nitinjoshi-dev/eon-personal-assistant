@@ -1,0 +1,144 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: eon-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-eon_db}
+      POSTGRES_USER: ${POSTGRES_USER:-eon_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-eon_user}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eon-network
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: eon-qdrant
+    ports:
+      - "6333:6333"
+      - "6334:6334"  # gRPC port
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6333/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - eon-network
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: eon-api
+    ports:
+      - "8000:8000"
+    environment:
+      # Application
+      - APP_ENV=${APP_ENV:-development}
+      - DEBUG=${DEBUG:-true}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      
+      # FastAPI
+      - API_HOST=0.0.0.0
+      - API_PORT=8000
+      - RELOAD=${RELOAD:-true}
+      
+      # PostgreSQL (using service name as host)
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=${POSTGRES_DB:-eon_db}
+      - POSTGRES_USER=${POSTGRES_USER:-eon_user}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-change_me}
+      
+      # Qdrant (using service name as host)
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - QDRANT_COLLECTION=${QDRANT_COLLECTION:-documents}
+      
+      # Ollama (running on host machine)
+      - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      
+      # Model Configuration
+      - DEFAULT_MODEL=${DEFAULT_MODEL:-ollama/llama2}
+      - FALLBACK_MODEL=${FALLBACK_MODEL:-gpt-3.5-turbo}
+      - DEFAULT_TEMPERATURE=${DEFAULT_TEMPERATURE:-0.7}
+      - DEFAULT_MAX_TOKENS=${DEFAULT_MAX_TOKENS:-2000}
+      
+      # API Keys (optional, from .env)
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      
+      # Embedding Configuration
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-all-MiniLM-L6-v2}
+      - EMBEDDING_DIMENSION=${EMBEDDING_DIMENSION:-384}
+      
+      # RAG Configuration
+      - CHUNK_SIZE=${CHUNK_SIZE:-800}
+      - CHUNK_OVERLAP=${CHUNK_OVERLAP:-150}
+      - TOP_K_RESULTS=${TOP_K_RESULTS:-5}
+      - RELEVANCE_THRESHOLD=${RELEVANCE_THRESHOLD:-0.7}
+      
+      # Monitoring
+      - PROMETHEUS_ENABLED=${PROMETHEUS_ENABLED:-true}
+      - METRICS_PORT=8000
+    
+    volumes:
+      # Mount source code for hot reload in development
+      - ./api:/app/api
+      - ./agent:/app/agent
+      - ./rag:/app/rag
+      - ./models:/app/models
+      - ./database:/app/database
+      - ./config:/app/config
+      - ./core:/app/core
+      - ./services:/app/services
+      # Exclude these from mount to avoid conflicts
+      - /app/.venv
+      - /app/__pycache__
+      - /app/*.egg-info
+    
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    
+    networks:
+      - eon-network
+    
+    restart: unless-stopped
+    
+    # Development mode with hot reload
+    command: uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir api --reload-dir agent --reload-dir rag --reload-dir models --reload-dir services --reload-dir core
+
+volumes:
+  postgres_data:
+    name: eon_postgres_data
+  qdrant_data:
+    name: eon_qdrant_data
+
+networks:
+  eon-network:
+    name: eon-network
+    driver: bridge
+
